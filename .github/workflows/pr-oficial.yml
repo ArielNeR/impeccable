@@ -1,0 +1,50 @@
+name: PR con los cambios del oficial
+
+on:
+  schedule:
+    - cron: "0 12 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: write
+  actions: write
+
+concurrency:
+  group: pr-oficial
+  cancel-in-progress: false
+
+jobs:
+  pr-oficial:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      OFICIAL: pbakaus
+    steps:
+      - name: Apagar los workflows que vienen del oficial
+        run: |
+          set -euo pipefail
+          gh api "repos/$REPO/actions/workflows" --paginate \
+            --jq '.workflows[] | select(.state == "active") | select(.path | startswith(".github/workflows/")) | select(.path != ".github/workflows/pr-oficial.yml") | "\(.id) \(.path)"' |
+          while read -r id ruta; do
+            gh api -X PUT "repos/$REPO/actions/workflows/$id/disable"
+            echo "apagado $ruta"
+          done
+
+      - name: Abrir el PR si el oficial tiene cambios nuevos
+        run: |
+          set -euo pipefail
+          adelante=$(gh api "repos/$REPO/compare/main...$OFICIAL:main" --jq '.ahead_by')
+          echo "commits nuevos en el oficial: $adelante"
+          if [ "$adelante" -eq 0 ]; then
+            exit 0
+          fi
+          abierto=$(gh api "repos/$REPO/pulls?state=open&head=$OFICIAL:main&base=main" --jq 'length')
+          if [ "$abierto" -gt 0 ]; then
+            echo "ya hay un PR abierto: se actualiza solo con lo nuevo"
+            exit 0
+          fi
+          gh pr create --repo "$REPO" --base main --head "$OFICIAL:main" --no-maintainer-edit \
+            --title "Cambios del oficial ($(date -u +%Y-%m-%d))" \
+            --body "Trae a este fork los $adelante commits nuevos de pbakaus/impeccable. Mientras siga abierto se actualiza solo con lo que salga despues. Antes de fusionar, revisa los conflictos con tus cambios; despues haz git pull en la PC."
