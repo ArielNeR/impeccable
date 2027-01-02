@@ -977,7 +977,7 @@ Any exception in collection -> directive silently omitted.
 
 Tier 2 (`staleness-deep.mjs`, doctor only):
 - `check_design_dead_paths(design, designPath, projectRoot, repoRoot)` (also a boot finding, so it reaches CONTEXT_STALE): the files DESIGN.md names (backticked paths and link targets that contain `/`, not globs, `{…}` patterns or names starting with `@`, a link's `#…`/`?…` cut off), resolved beside DESIGN.md or under the repo root; a missing name counts only when its last segment has a file extension (starting with a letter) or its first segment exists, so package names, Tailwind utilities and formats are not taken for files; any missing -> `design-md-dead-path` (route), naming up to 5 and counting the rest. Existence checks only; it reads no file.
-- `check_design_colour_drift(design, designPath, projectRoot, repoRoot)` (doctor only): the named files that exist and are token files (`.css .scss .sass .less`, or `.json .js .ts .mjs .cjs .mts` whose name contains token/theme/tailwind/design) are read; each frontmatter `colors` value is looked for in them, compared lower-case, without whitespace, a leading `0.` as `.`, and short hex spelled out. Reported as `design-md-color-drift` (route) only when at least one declared colour is found and some are not.
+- `check_design_colour_drift(design, designPath, projectRoot, repoRoot)` (doctor only): the named files that exist and are token files (`.css .scss .sass .less`, or `.json .js .ts .mjs .cjs .mts` whose name contains token/theme/tailwind/design) are read; each frontmatter `colors` value is compared as a parsed colour (any notation, within 1 per channel and 0.01 alpha) with the colours the files declare, comments ignored: a stylesheet's custom properties and Sass or Less variables, a script or JSON file's strings. A value that parses as no colour is looked for in the comment-free text, lower-case, without whitespace, a leading `0.` as `.`, and short hex spelled out. Reported as `design-md-color-drift` (route) only when at least one declared colour is found and some are not.
 - `check_sprawl(design, designPath, cwd)` (doctor only): an uncompacted DESIGN.md longer than 1.6 KB -> `design-md-sprawl` (route), naming `impeccable design-compact`. A compact map (the standalone `<!-- impeccable:design-map -->` marker in its body) with a readable `.impeccable/design-full.md` beside DESIGN.md emits neither finding, even when the retained frontmatter exceeds 1.6 KB. An unreadable or missing archive -> `design-archive-missing` (mention), asking to restore the original rather than compact the map again.
 - `checkDesignCoverage({design, designPath, parseDesignMd})`: seed marker `<!-- SEED: established with the user before implementation; re-run /impeccable document once there's code to capture the actual tokens and components. -->` (or `$impeccable`) -> required `colors, typography`; else `colors, typography, components`; missing = section null AND frontmatter[section] has no non-empty string leaf (empty `[]`/`{}` strings don't count; booleans/numbers don't count) -> `design-md-coverage` (mention).
 - `checkDetectorIgnores({projectRoot, knownRuleIds})`: per config file: `detector.ignoreRules` lowercased/trimmed, not `*`, not in registry -> `detector-ignore-rules-unknown` (mention; skipped when registry null); `detector.ignoreFiles` entries without `*` and not existing -> `detector-ignore-files-missing` (mention).
@@ -3568,6 +3568,34 @@ missing the scope; `status` signed out, in text and `--json`; `taste` and `taste
 they print the sign-in line; `loop listen` when signed out, expired or refused
 (401); and journeys.
 
+`loop listen` is one per sign-in per machine: while one runs it holds
+`listen.lock` in the account's folder (its process id goes in `listen.pid`
+beside it), and a
+second one for the same sign-in, other than `--once`, prints ``Another `impeccable
+loop listen` (process <pid>) is already listening for this sign-in on this
+machine. One listener wakes every session; stop it before starting another.``
+and exits 1 before it asks the service for anything. Every events connect spends
+from the person's connect budget, which their Loop app shares. Between connects
+it waits 1 s, doubling to at most 300 s, each wait drawn from the upper half of
+its step; a connection that stayed up 15 s starts the steps over. A refused
+connect (429) waits at least its `Retry-After` in seconds (30 when it gives
+none, at most 3600) plus up to a fifth more, and prints `loop listen: the service
+asked this sign-in to slow down; connecting again in <n>s`.
+
+## Blocked by Codex's sandbox
+
+Codex runs commands in a sandbox with no network (`CODEX_SANDBOX` and
+`CODEX_SANDBOX_NETWORK_DISABLED` are set) or, with network on, no writes to the
+sign-in's folder, which renewing a sign-in needs. When `CODEX_SANDBOX` is set
+and one of those is what failed, commands that need the account print
+`Codex is blocking Impeccable from going online.` and the lines to add to
+`~/.codex/config.toml`, in place of the outage or sign-in line. An upload that
+didn't land says the first sentence alone after `Not saved to Impeccable:`. Only the words change: the exit
+codes and the `--json` shapes and codes are the ones each failure had, so
+`taste` and journeys still exit 4 for a folder they can't write. An outage with
+network on, and a sign-in that is missing, expired or refused, read as they do
+outside Codex.
+
 ## DESIGN.md sync
 
 There is no `impeccable health` verb and no `impeccable uploads` verb any more:
@@ -3580,7 +3608,27 @@ account Settings, synced via `/cli/v1/sharing`). Non-terminal (agent), `--quiet`
 `--json`, `--github`, hook, and CI runs never prompt and never choose consent on
 their own; before uploading (outside CI and telemetry opt-outs), the CLI pulls
 the person's own authenticated Settings from `GET /cli/v1/sharing` so turning a
-kind on or off in Settings takes effect on the next run.
+kind on or off in Settings takes effect on the next run. A reply older than the
+revision this machine holds is ignored; one at that same numeric `rev` (a reply
+carrying only an equal `updatedAt` is ignored too) applies only
+the kinds this machine has never recorded a choice for (a file written by a
+build that predates a kind), so a kind on in Settings is never stuck off. A
+kind kept off by a fail-closed rule (screenshots an older build turned on by
+itself, or design turned off in a legacy `health.json`) counts as recorded: only
+a newer revision or a fresh choice turns it on. The file keeps such kinds in
+`heldOff` until then, so the hold survives later writes; they stay undecided.
+A machine that holds only an `updatedAt` (no `rev` yet) takes a reply with a
+`rev` only when its `updatedAt` is not older (an equal time is taken, and from
+then on the file orders by `rev`), both compared as
+canonical UTC instants (`YYYY-MM-DDTHH:MM:SS[.fraction]Z`, as the service
+writes them); any other form never counts as newer or equal. Every `updatedAt` ordering
+(a reply carrying only `updatedAt`, and the one a confirmation records) uses the
+same comparison, so a reply with a non-canonical `updatedAt` and no `rev` is
+ignored. A choice made on this
+machine stays pending (`pendingPush`), and no Settings reply overwrites it,
+until `POST /cli/v1/sharing` answers with `version` 1 and a numeric `rev` no
+older than the one held; any other success reply (a proxy's `{}`, an error
+page) leaves it pending.
 
 After a full `detect` of a git work tree's top, this sync requires the `design`
 kind on (or undecided at an interactive non-quiet scan of a repo containing
@@ -3719,7 +3767,7 @@ Within a single 30-second budget it loads the page once at desktop 1440×900
 and once at phone 390×844, hides consent banners and overlays as the URL scan
 does, scrolls through it a window at a time (2.5 s at most) so what loads on
 scroll is there, and takes a full-page JPEG at quality 80, at most 20000 px
-tall. A capture over 300,000 bytes is re-encoded at 60, then 40, then cut
+tall. A capture over 1,000,000 bytes is re-encoded at 60, then 40, then cut
 from the bottom (to seven tenths at a time, never below the viewport height)
 until it fits; the height sent is the height kept. When the full-page capture
 fails or never fits, the first screen is taken instead, as a viewport JPEG

@@ -250,6 +250,8 @@ struct Ctx {
     series: bool,
     /// How this run spells itself in the commands its lines name.
     cli: Option<String>,
+    /// Whether the journey was asked to run in the cloud (--cloud), which opens previews only.
+    cloud: bool,
 }
 
 impl Ctx {
@@ -342,7 +344,7 @@ fn refusal_line(code: &str, c: &Ctx) -> Option<String> {
         ("plan-page", PLAN_PAGE),
     ];
     // A --pr start has no address of its own to name: the refusal is of the pull request's preview.
-    let key = if code == "bad-url" && c.url.is_none() { "cli-pr" } else { "cli" };
+    let key = if code == "bad-url" && c.url.is_none() { "cli-pr" } else if code == "bad-url" && c.cloud { "cli-cloud" } else { "cli" };
     // Outside a repository the person's own space is asked: its rows have a `cli-own` line where they differ.
     let own = if c.repo.is_empty() { lines::line("refused", code, "cli-own", &vars) } else { None };
     own.or_else(|| lines::line("refused", code, key, &vars))
@@ -475,6 +477,11 @@ fn stop_of(e: SessionError, env: &HashMap<String, String>) -> Stop {
         if because_line(code, why, &Ctx::default()).is_some() {
             return Stop::Because(code.clone(), why.clone());
         }
+    }
+    // The codes and exits each had before, with what stopped them said instead.
+    if crate::codex::blocked(env, &e) {
+        let line = crate::codex::BLOCKED.to_string();
+        return if matches!(e, SessionError::Api(_)) { Stop::Said("unreachable", line) } else { Stop::SignIn(line) };
     }
     match e {
         SessionError::NotSignedIn => Stop::SignIn(signed_out(env)),
@@ -767,6 +774,8 @@ struct Step {
     still: Option<String>,
     after_still: Option<String>,
     issue: Option<String>,
+    /// Tried, and nothing on the page came of it.
+    missed: bool,
     /// The person said No to this step, or to one before it.
     said_no: bool,
 }
@@ -839,6 +848,7 @@ impl Status {
                 still: s["still"].as_str().and_then(|u| own_page(issuer, u)),
                 after_still: s["afterStill"].as_str().and_then(|u| own_page(issuer, u)),
                 issue,
+                missed: s["missed"] == true,
                 said_no: s["refused"] == "no",
             });
         }
@@ -2234,6 +2244,7 @@ pub fn run(args: &[String], io: &mut Io) -> i32 {
         persona: a.persona.clone(),
         save: a.save.clone(),
         cli: Some(crate::next_step::cli_prefix(&io.env)),
+        cloud: a.cloud,
         ..Ctx::default()
     };
     match go(&a, sub, &mut ctx, &say, io) {
@@ -2647,6 +2658,17 @@ mod tests {
     }
 
     #[test]
+    fn a_cloud_journey_refused_an_address_says_it_opens_previews_only() {
+        // Catches: a --cloud start refused a public site told a journey opens public websites and localhost, which only
+        // a journey in the person's Chrome does.
+        let mut c = Ctx { repo: "acme/web".into(), url: Some("https://www.iana.org/".into()), ..Ctx::default() };
+        assert!(refusal_line("bad-url", &c).unwrap().contains("public websites"));
+        c.cloud = true;
+        let line = refusal_line("bad-url", &c).unwrap();
+        assert!(line.contains("https://www.iana.org/") && line.contains("previews only") && line.contains("leave out --cloud"), "{line}");
+    }
+
+    #[test]
     fn a_journey_that_stopped_for_a_reason_outside_impeccable_is_not_blamed_on_impeccable() {
         // Catches: a site that was down, a page that left the site, a closed tab or Chrome, an old extension or a
         // removed persona reading as Impeccable's fault, and a line dropping the address, the page, the persona, the
@@ -2719,6 +2741,7 @@ mod tests {
             ("through", "Mira got through"),
             ("friction", "Mira got through with friction"),
             ("partway", "Mira got partway"),
+            ("stuck", "Mira got stuck"),
             ("said-no", "you said No at step 2"),
             ("out-of-time", "Mira ran out of time"),
             ("stopped", "Mira's journey stopped after 2 steps"),
@@ -2729,7 +2752,7 @@ mod tests {
             assert!(line.contains(says), "{how}: {line}");
         }
         // An older service, or a value this CLI doesn't know: read from the state, as before.
-        for ending in [None, Some("stuck")] {
+        for ending in [None, Some("some-day")] {
             assert_eq!(headline("cancelled", ending), "Mira's journey was cancelled after 2 steps.");
         }
     }
